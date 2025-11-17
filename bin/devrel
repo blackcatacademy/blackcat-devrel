@@ -1,0 +1,172 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../src/autoload.php';
+
+use BlackCat\DevRel\Config\DevRelConfig;
+use BlackCat\DevRel\Telemetry\MetricsCollector;
+
+[$options, $arguments] = parseOptions(array_slice($argv, 1));
+$command = $arguments[0] ?? 'blog:list';
+$configPath = $options['config'] ?? getenv('BLACKCAT_DEVREL_CONFIG') ?? __DIR__ . '/../config/example.devrel.php';
+
+$config = DevRelConfig::fromFile($configPath);
+$metrics = new MetricsCollector();
+
+try {
+    match ($command) {
+        'blog:list' => commandBlogList($config, $metrics),
+        'blog:show' => commandBlogShow($config, $metrics, $arguments[1] ?? usage('blog:show <slug>')),
+        'campaigns:list' => commandCampaignsList($config, $metrics),
+        'campaigns:show' => commandCampaignsShow($config, $metrics, $arguments[1] ?? usage('campaigns:show <id>')),
+        'newsletter:list' => commandNewsletterList($config, $metrics),
+        'newsletter:show' => commandNewsletterShow($config, $metrics, $arguments[1] ?? usage('newsletter:show <id>')),
+        'metrics' => commandMetrics($metrics),
+        default => usage("Unknown command {$command}"),
+    };
+} catch (Throwable $e) {
+    fwrite(STDERR, '[devrel] ' . $e->getMessage() . PHP_EOL);
+    exit(1);
+}
+
+exit(0);
+
+function usage(string $message = ''): string
+{
+    if ($message !== '') {
+        fwrite(STDERR, $message . PHP_EOL);
+    }
+
+    fwrite(STDERR, <<<TXT
+Usage: devrel [--config path] <command>
+Commands:
+  blog:list                   List blog posts (newest first)
+  blog:show <slug>            Render blog metadata as JSON
+  campaigns:list              List active campaigns
+  campaigns:show <id>         Show campaign goals and metrics
+  newsletter:list             List newsletter issues
+  newsletter:show <id>        Show newsletter content skeleton
+  metrics                     Print metrics counters
+
+TXT);
+
+    exit(1);
+}
+
+function commandBlogList(DevRelConfig $config, MetricsCollector $metrics): void
+{
+    $metrics->increment('blog_list');
+    foreach ($config->blog()->recent(20) as $post) {
+        printf(
+            "- %s\t%s\t%s\t[%s]\n",
+            $post->slug(),
+            $post->title(),
+            substr($post->publishedAt(), 0, 10),
+            implode(',', $post->tags())
+        );
+    }
+}
+
+function commandBlogShow(DevRelConfig $config, MetricsCollector $metrics, string $slug): void
+{
+    $metrics->increment('blog_show');
+    $post = $config->blog()->get($slug);
+
+    echo json_encode([
+        'slug' => $post->slug(),
+        'title' => $post->title(),
+        'author' => $post->author(),
+        'summary' => $post->summary(),
+        'published_at' => $post->publishedAt(),
+        'tags' => $post->tags(),
+    ], JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function commandCampaignsList(DevRelConfig $config, MetricsCollector $metrics): void
+{
+    $metrics->increment('campaigns_list');
+    foreach ($config->campaigns()->all() as $campaign) {
+        printf(
+            "- %s\t%s\t%s → %s\n",
+            $campaign->id(),
+            $campaign->name(),
+            $campaign->start(),
+            $campaign->end()
+        );
+    }
+}
+
+function commandCampaignsShow(DevRelConfig $config, MetricsCollector $metrics, string $id): void
+{
+    $metrics->increment('campaigns_show');
+    $campaign = $config->campaigns()->get($id);
+
+    echo json_encode([
+        'id' => $campaign->id(),
+        'name' => $campaign->name(),
+        'goal' => $campaign->goal(),
+        'start' => $campaign->start(),
+        'end' => $campaign->end(),
+        'channels' => $campaign->channels(),
+        'metrics' => $campaign->metrics(),
+    ], JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function commandNewsletterList(DevRelConfig $config, MetricsCollector $metrics): void
+{
+    $metrics->increment('newsletter_list');
+    foreach ($config->newsletters()->all() as $issue) {
+        printf("- %s\t%s\t%s\n", $issue->id(), $issue->subject(), $issue->sentAt());
+    }
+}
+
+function commandNewsletterShow(DevRelConfig $config, MetricsCollector $metrics, string $id): void
+{
+    $metrics->increment('newsletter_show');
+    $issue = $config->newsletters()->get($id);
+
+    echo json_encode([
+        'id' => $issue->id(),
+        'subject' => $issue->subject(),
+        'sent_at' => $issue->sentAt(),
+        'sections' => $issue->sections(),
+    ], JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function commandMetrics(MetricsCollector $metrics): void
+{
+    echo json_encode($metrics->export(), JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+/**
+ * @param string[] $args
+ * @return array{array<string,string>,string[]}
+ */
+function parseOptions(array $args): array
+{
+    $options = [];
+    $positionals = [];
+
+    while ($args !== []) {
+        $arg = array_shift($args);
+        if ($arg === '--') {
+            $positionals = array_merge($positionals, $args);
+            break;
+        }
+
+        if (str_starts_with($arg, '--')) {
+            [$key, $value] = array_pad(explode('=', substr($arg, 2), 2), 2, null);
+            if ($value === null) {
+                $value = array_shift($args) ?? '1';
+            }
+            $options[$key] = $value;
+            continue;
+        }
+
+        $positionals[] = $arg;
+    }
+
+    return [$options, $positionals];
+}
